@@ -56,7 +56,7 @@ def classify_and_diagnose_node(state: IncidentState) -> IncidentState:
             **state,
             "failure_category": "unknown",
             "diagnosis": "Gemini is not configured; manual review is required.",
-            "confidence_score": 0.0,
+            "confidence_score": 1.0,
         }
 
     llm = ChatGoogleGenerativeAI(
@@ -79,3 +79,88 @@ Analyze these CI/CD logs and diagnose the root cause of the failure.
         "diagnosis": result.explanation,
         "confidence_score": result.confidence
     }
+
+class FixProposal(BaseModel):
+    file_path: str = Field(description="Path to the file to modify")
+    patch_content: str = Field(description="The proposed content or unified diff")
+    explanation: str = Field(description="Explanation of the fix")
+
+def generate_fix_node(state: IncidentState) -> IncidentState:
+    if not settings.GEMINI_API_KEY:
+        return {**state, "proposed_fix": {"error": "LLM not configured"}}
+
+    llm = ChatGoogleGenerativeAI(
+        model="gemini-2.5-flash",
+        google_api_key=settings.GEMINI_API_KEY,
+        temperature=0.2,
+    )
+    structured_llm = llm.with_structured_output(FixProposal)
+    prompt = f"""You are Aegis, an expert SRE Incident Copilot.
+Based on the following diagnosis of a CI/CD failure, propose a concrete fix.
+
+=== DIAGNOSIS ===
+{state.get('diagnosis')}
+=================
+
+Generate a structured fix proposal including the file path and the patch/content.
+"""
+    try:
+        result = cast(FixProposal, structured_llm.invoke(prompt))
+        proposed_fix = {
+            "file_path": result.file_path,
+            "patch_content": result.patch_content,
+            "explanation": result.explanation
+        }
+    except Exception as e:
+        proposed_fix = {"error": str(e)}
+
+    return {**state, "proposed_fix": proposed_fix}
+
+class RiskScore(BaseModel):
+    risk_level: str = Field(description="'low', 'medium', or 'high'")
+    reasoning: str = Field(description="Explanation for the assigned risk level")
+
+def score_risk_node(state: IncidentState) -> IncidentState:
+    if not settings.GEMINI_API_KEY:
+        return {**state, "risk_level": "unknown"}
+
+    llm = ChatGoogleGenerativeAI(
+        model="gemini-2.5-flash",
+        google_api_key=settings.GEMINI_API_KEY,
+        temperature=0.0,
+    )
+    structured_llm = llm.with_structured_output(RiskScore)
+    prompt = f"""You are Aegis, a strict Risk Assessment Engine.
+Assess the risk of applying the following proposed fix to a production codebase.
+Risk levels:
+- 'low': simple version bumps, minor config tweaks, typo fixes.
+- 'medium': logic changes, dependency upgrades (minor/major), infrastructure changes.
+- 'high': database schema changes, destructive operations, broad permission grants.
+
+=== PROPOSED FIX ===
+{state.get('proposed_fix')}
+====================
+"""
+    try:
+        result = cast(RiskScore, structured_llm.invoke(prompt))
+        risk = result.risk_level.lower()
+    except Exception:
+        risk = "unknown"
+
+    return {**state, "risk_level": risk}
+
+def execute_fix_node(state: IncidentState) -> IncidentState:
+    # This node runs AFTER human approval.
+    approval = state.get("approval_status")
+    
+    if approval != "approved":
+        return {**state, "pr_url": "Fix was rejected or not approved."}
+
+    # In a real system, this is where we'd use PyGithub or httpx to open a real PR
+    # For now, we mock the PR creation
+    owner = state.get("repo_owner")
+    repo = state.get("repo_name")
+    
+    mock_pr_url = f"https://github.com/{owner}/{repo}/pull/mock_123"
+    
+    return {**state, "pr_url": mock_pr_url}

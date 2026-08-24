@@ -12,4 +12,6 @@ class IncidentState(TypedDict):
     confidence_score: Optional[float]
     proposed_fix: Optional[Dict[str, Any]]
     risk_level: Optional[str]
+    approval_status: Optional[str]
+    pr_url: Optional[str]
     token_usage: Dict[str, int]
